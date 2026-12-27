@@ -309,7 +309,11 @@ var MAP_UI = [
 	].map((k) => `mapic_${k}`)
 ];
 /** Regions with their own battle background so far. */
-var BG_REGIONS = ["forest", "mire"];
+var BG_REGIONS = [
+	"forest",
+	"mire",
+	"camp"
+];
 var ART$2 = [
 	"fighter",
 	"warlord",
