@@ -1115,7 +1115,8 @@ var Combat = class {
 		this.oath = null;
 		const def = OATHS[o.id];
 		if (kept) {
-			this.player.statuses.radiance = this.radiance + def.reward;
+			const gain = def.reward + (this.player.statuses.zeal ?? 0);
+			this.player.statuses.radiance = this.radiance + gain;
 			this.events.push({
 				type: "act",
 				target: HERO,
@@ -1125,7 +1126,7 @@ var Combat = class {
 				type: "status",
 				target: HERO,
 				status: "radiance",
-				amount: def.reward
+				amount: gain
 			});
 		} else {
 			const lose = Math.floor(this.radiance / 2);
@@ -1164,6 +1165,16 @@ var Combat = class {
 			lastMove: -1,
 			aim: HERO
 		};
+	}
+	gainRadiance(n) {
+		if (n <= 0) return;
+		this.player.statuses.radiance = this.radiance + n;
+		this.events.push({
+			type: "status",
+			target: HERO,
+			status: "radiance",
+			amount: n
+		});
 	}
 	/** Grit is capped so a long fight can't make it absurd. */
 	gainGrit(n) {
@@ -1249,6 +1260,17 @@ var Combat = class {
 			}
 		}
 		for (const c of this.companions) c.block = 0;
+		if (st.beacon) for (const c of this.livingCompanions) {
+			const n = Math.min(st.beacon, c.maxHp - c.hp);
+			if (n > 0) {
+				c.hp += n;
+				this.events.push({
+					type: "heal",
+					target: c.side,
+					amount: n
+				});
+			}
+		}
 		for (const a of [this.player, ...this.companions]) delete a.statuses.ward;
 		const aura = this.player.statuses.aura && this.radiance;
 		if (aura) for (const c of this.livingCompanions) {
@@ -1348,9 +1370,10 @@ var Combat = class {
 				const victims = this.targets(eff.to, source, chosen);
 				for (let i = 0; i < (eff.times ?? 1); i++) for (const v of victims) {
 					if (v.hp <= 0) continue;
-					let base = eff.amount + boost + (eff.flank && this.flanked.has(v.side) ? eff.flank : 0) + (eff.perGrit ? eff.perGrit * this.grit : 0) + (eff.fromBlock ? source.block : 0) + (eff.perInspiration ? eff.perInspiration * this.inspiration : 0) + (eff.ifMarked && v.statuses.marked ? eff.ifMarked : 0) + (this.isCompanion(source) ? v.statuses.marked ?? 0 : 0);
+					let base = eff.amount + boost + (eff.flank && this.flanked.has(v.side) ? eff.flank : 0) + (eff.perGrit ? eff.perGrit * this.grit : 0) + (eff.fromBlock ? source.block : 0) + (eff.perInspiration ? eff.perInspiration * this.inspiration : 0) + (eff.ifMarked && v.statuses.marked ? eff.ifMarked : 0) + (eff.perRadiance && source === this.player ? eff.perRadiance * this.radiance : 0) + (this.isCompanion(source) ? v.statuses.marked ?? 0 : 0);
 					if (eff.bloodied && source.hp * 2 <= source.maxHp) base *= 2;
 					this.hit(v, attackDamage(source, v, base), source);
+					if (eff.radianceOnKill && v.hp <= 0 && source === this.player) this.gainRadiance(eff.radianceOnKill);
 				}
 				break;
 			}
@@ -1410,6 +1433,12 @@ var Combat = class {
 				});
 				break;
 			}
+			case "radiance":
+				this.gainRadiance(eff.amount);
+				break;
+			case "doubleRadiance":
+				this.gainRadiance(this.radiance);
+				break;
 			case "grit":
 				this.gainGrit(eff.amount);
 				break;
@@ -1501,6 +1530,7 @@ var Combat = class {
 						amount: lost,
 						blocked: 0
 					});
+					if (this.player.statuses.vow) this.gainRadiance(this.player.statuses.vow);
 				}
 				break;
 			}
@@ -2856,6 +2886,295 @@ var CARDS = {
 			radiant: true
 		}]
 	},
+	blessedBlade: {
+		id: "blessedBlade",
+		name: "Blessed Blade",
+		cost: 0,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "damage",
+			amount: 4,
+			radiant: true
+		}]
+	},
+	searingLight: {
+		id: "searingLight",
+		name: "Searing Light",
+		cost: 1,
+		type: "attack",
+		aspect: "presence",
+		targeted: true,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "damage",
+			amount: 7,
+			radiant: true
+		}, {
+			kind: "status",
+			status: "weak",
+			amount: 1,
+			to: "target"
+		}]
+	},
+	hammerOfDawn: {
+		id: "hammerOfDawn",
+		name: "Hammer of Dawn",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "damage",
+			amount: 9,
+			radiant: true,
+			radianceOnKill: 2
+		}]
+	},
+	judgment: {
+		id: "judgment",
+		name: "Judgment",
+		cost: 2,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "uncommon",
+		pool: "paladin",
+		effects: [{
+			kind: "damage",
+			amount: 7,
+			perRadiance: 3
+		}]
+	},
+	zeal: {
+		id: "zeal",
+		name: "Zeal",
+		cost: 1,
+		type: "power",
+		aspect: "presence",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "paladin",
+		effects: [{
+			kind: "status",
+			status: "zeal",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	dawnbringer: {
+		id: "dawnbringer",
+		name: "Dawnbringer",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "rare",
+		pool: "paladin",
+		exhaust: true,
+		effects: [{ kind: "doubleRadiance" }, {
+			kind: "draw",
+			amount: 1
+		}]
+	},
+	bless: {
+		id: "bless",
+		name: "Bless",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "block",
+			amount: 6,
+			to: "allAllies",
+			radiant: true
+		}]
+	},
+	healingLight: {
+		id: "healingLight",
+		name: "Healing Light",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "heal",
+			amount: 6,
+			to: "weakestAlly",
+			radiant: true
+		}, {
+			kind: "draw",
+			amount: 1
+		}]
+	},
+	circleOfProtection: {
+		id: "circleOfProtection",
+		name: "Circle of Protection",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "paladin",
+		effects: [{
+			kind: "status",
+			status: "ward",
+			amount: 1,
+			to: "companions"
+		}, block(6)]
+	},
+	beaconOfHope: {
+		id: "beaconOfHope",
+		name: "Beacon of Hope",
+		cost: 1,
+		type: "power",
+		aspect: "presence",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "paladin",
+		effects: [{
+			kind: "status",
+			status: "beacon",
+			amount: 3,
+			to: "self"
+		}]
+	},
+	divineIntervention: {
+		id: "divineIntervention",
+		name: "Divine Intervention",
+		cost: 2,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "rare",
+		pool: "paladin",
+		exhaust: true,
+		effects: [{
+			kind: "heal",
+			amount: 15,
+			to: "allAllies",
+			radiant: true
+		}, {
+			kind: "status",
+			status: "ward",
+			amount: 1,
+			to: "companions"
+		}]
+	},
+	sacrifice: {
+		id: "sacrifice",
+		name: "Sacrifice",
+		cost: 0,
+		type: "skill",
+		aspect: "might",
+		targeted: false,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "loseHp",
+			amount: 3
+		}, {
+			kind: "radiance",
+			amount: 2
+		}]
+	},
+	penance: {
+		id: "penance",
+		name: "Penance",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "paladin",
+		effects: [{
+			kind: "loseHp",
+			amount: 3
+		}, {
+			kind: "damage",
+			amount: 14,
+			radiant: true
+		}]
+	},
+	lifebond: {
+		id: "lifebond",
+		name: "Lifebond",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "paladin",
+		effects: [
+			{
+				kind: "loseHp",
+				amount: 4
+			},
+			{
+				kind: "heal",
+				amount: 6,
+				to: "companions",
+				radiant: true
+			},
+			{
+				kind: "block",
+				amount: 6,
+				to: "allAllies"
+			}
+		]
+	},
+	crimsonVow: {
+		id: "crimsonVow",
+		name: "Crimson Vow",
+		cost: 1,
+		type: "power",
+		aspect: "might",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "paladin",
+		effects: [{
+			kind: "status",
+			status: "vow",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	martyrdom: {
+		id: "martyrdom",
+		name: "Martyrdom",
+		cost: 1,
+		type: "skill",
+		aspect: "might",
+		targeted: false,
+		rarity: "rare",
+		pool: "paladin",
+		exhaust: true,
+		effects: [
+			{
+				kind: "loseHp",
+				amount: 8
+			},
+			{
+				kind: "radiance",
+				amount: 4
+			},
+			{
+				kind: "draw",
+				amount: 2
+			}
+		]
+	},
 	dread: {
 		id: "dread",
 		name: "Dread",
@@ -3033,7 +3352,10 @@ var STATUS_NAMES = {
 	drill: "Drill",
 	veteran: "Veterans",
 	keepInspiration: "Griffin Banner",
-	marked: "Mark"
+	marked: "Mark",
+	zeal: "Zeal",
+	beacon: "Beacon",
+	vow: "Crimson Vow"
 };
 var WHO = {
 	allEnemies: " to ALL enemies",
@@ -3058,18 +3380,23 @@ function describeEffects(effects) {
 				if (e.fromBlock) return `Deal damage equal to your Block${who}.`;
 				const blood = (e.bloodied ? " Double if you are at half HP or less." : "") + (e.ifMarked ? ` +${e.ifMarked} if it is Marked.` : "");
 				if (e.perInspiration) return `Deal ${e.amount} + ${e.perInspiration} per Inspiration damage${who}.`;
+				if (e.perRadiance) return `Deal ${e.amount} + ${e.perRadiance} per Radiance damage${who}.`;
+				if (e.radianceOnKill) return `Deal ${e.amount}${holy} damage${who}. If it kills, gain ${e.radianceOnKill} Radiance.`;
 				return `Deal ${e.amount}${holy}${extra} damage${times}${who}.${flank}${blood}`;
 			}
 			case "block":
 				if (e.ally) return `${e.name} gains ${e.amount} Block.`;
 				if (e.perCompanion) return `Your whole party gains ${e.amount} Block per companion.`;
-				if (e.to === "allAllies") return `Your whole party gains ${e.amount} Block.`;
+				if (e.to === "allAllies") return `Your whole party gains ${e.amount}${e.radiant ? " + Radiance" : ""} Block.`;
+				if (e.to === "companions") return `Every companion gains ${e.amount} Block.`;
 				if (e.to === "hero") return `The hero gains ${e.amount} Block.`;
 				if (e.perGrit && !e.amount) return `Gain ${e.perGrit} Block per Grit.`;
 				if (e.perLeadership) return `Gain ${e.amount} + ${e.perLeadership} per Leadership Block.`;
 				if (e.to === "weakestCompanion") return `The most wounded companion gains ${e.amount} Block.`;
 				return `Gain ${e.amount}${e.radiant ? " + Radiance" : ""}${e.perGrit ? ` + ${e.perGrit} per Grit` : ""} Block.`;
 			case "grit": return `Gain ${e.amount} Grit.`;
+			case "radiance": return `Gain ${e.amount} Radiance.`;
+			case "doubleRadiance": return "Double your Radiance.";
 			case "spendGrit": return "Spend all your Grit.";
 			case "doubleBlock": return "Double your Block.";
 			case "heal": return `Heal ${e.amount}${e.radiant ? " + Radiance" : ""}${WHO[e.to] ?? ""}.`;
@@ -3081,7 +3408,7 @@ function describeEffects(effects) {
 			case "draw": return `Draw ${e.amount} card${e.amount > 1 ? "s" : ""}.`;
 			case "energy": return `Gain ${e.amount} energy.`;
 			case "command": return e.times > 1 ? `${e.name} acts ${e.times} times now.` : `${e.name} acts now.`;
-			case "taunt": return e.who === "self" ? "Enemies attack you this turn." : `Enemies attack ${e.name} this turn.`;
+			case "taunt": return e.who === "self" ? "Enemies attack you." : `Enemies attack ${e.name} this turn.`;
 			case "inspire":
 				if (e.perLeadership) return `Gain ${e.amount ? `${e.amount} + ` : ""}${e.perLeadership} Inspiration per Leadership.`;
 				return `Gain ${e.amount} Inspiration.`;
@@ -3091,7 +3418,10 @@ function describeEffects(effects) {
 			case "revive": return e.amount >= 99 ? "Revive a downed companion at full HP." : `Revive a downed companion with ${e.amount} HP.`;
 			case "status": {
 				if (e.status === "banner") return `Gain ${e.amount} more Inspiration at the start of each turn.`;
-				if (e.status === "ward") return "The most wounded companion can’t lose HP this round.";
+				if (e.status === "ward") return e.to === "companions" ? "Your companions can’t lose HP this round." : "The most wounded companion can’t lose HP this round.";
+				if (e.status === "zeal") return `Kept oaths give ${e.amount} more Radiance.`;
+				if (e.status === "beacon") return `At the start of each turn, heal every companion ${e.amount}.`;
+				if (e.status === "vow") return `Whenever you pay HP, gain ${e.amount} Radiance.`;
 				if (e.status === "aura") return "Each turn, every companion gains Block equal to your Radiance.";
 				if (e.status === "drill") return `Whenever a companion acts, gain ${e.amount} Block.`;
 				if (e.status === "veteran") return `Every companion action gets +${e.amount}, on top of Inspiration.`;
@@ -3102,7 +3432,7 @@ function describeEffects(effects) {
 				if (e.status === "scars") return `Whenever an attack hurts you, gain ${e.amount} Strength.`;
 				if (e.status === "berserk") return "Gain 1 extra energy each turn. Lose 2 HP each turn.";
 				if (e.status === "thorns") return `Hit back for ${e.amount} whenever an enemy attacks you.`;
-				if (e.status === "retaliate") return `Hit back for ${e.amount} when attacked this round.`;
+				if (e.status === "retaliate") return `Hit back ${e.amount} when attacked this round.`;
 				if (e.status === "strength" && e.to === "companions") return `Every companion gains ${e.amount} Strength.`;
 				const name = STATUS_NAMES[e.status];
 				if (e.to === "self") return `Gain ${e.amount} ${name}.`;
@@ -3207,6 +3537,22 @@ var ART$1 = {
 	exploitWeakness: "strike",
 	pincer: "volley",
 	killOrder: "read",
+	blessedBlade: "strike",
+	searingLight: "strike",
+	hammerOfDawn: "bash",
+	judgment: "bash",
+	zeal: "oath",
+	dawnbringer: "oath",
+	bless: "guard",
+	healingLight: "heal",
+	circleOfProtection: "guard",
+	beaconOfHope: "heal",
+	divineIntervention: "heal",
+	sacrifice: "curse",
+	penance: "strike",
+	lifebond: "heal",
+	crimsonVow: "curse",
+	martyrdom: "curse",
 	spikedShield: "bash",
 	counterStance: "guard",
 	standGuard: "banner",
@@ -3382,7 +3728,8 @@ var CLASS_HELP = {
 			"Oath cards are free. Swear one per turn; the band shows your progress.",
 			"Keep it: gain Radiance for the rest of the fight. Break it: lose half your Radiance.",
 			"Radiance adds to every card marked \"+ Radiance\": Smite, Shield of Faith, Lay on Hands...",
-			"Your healing costs your own HP, but paying can never knock you out."
+			"Your healing costs your own HP, but paying can never knock you out.",
+			"Builds to look for: Smite (Radiance into holy damage), Sanctuary (heal and shield the party), Martyr (pay HP for Radiance)."
 		]
 	}
 };
@@ -4200,6 +4547,9 @@ var KW_FOR = {
 	veteran: "Veterans: every companion action gets this much extra.",
 	keepInspiration: "Griffin Banner: Inspiration no longer resets when your turn ends.",
 	marked: "Marked: companions attack it first and deal this much extra to it.",
+	zeal: "Zeal: kept oaths give this much more Radiance.",
+	beacon: "Beacon of Hope: heal every companion this much at the start of each turn.",
+	vow: "Crimson Vow: gain this much Radiance whenever you pay HP.",
 	retaliate: "Counter: this round, deal this much damage back to every enemy that attacks you."
 };
 function hpLine(who, taunting) {
@@ -4241,7 +4591,10 @@ function statusName(s) {
 		drill: "Drill",
 		veteran: "Veterans",
 		keepInspiration: "Griffin Banner",
-		marked: "Marked"
+		marked: "Marked",
+		zeal: "Zeal",
+		beacon: "Beacon",
+		vow: "Crimson Vow"
 	}[s] ?? s;
 }
 /** Status tags under a health bar (Inspiration has its own line in the band). */
@@ -4863,7 +5216,7 @@ var CLASSES = {
 		id: "paladin",
 		name: "The Paladin",
 		tagline: "The oath-bound",
-		blurb: "Swears oaths: keep them to grow Radiance, which powers his Smites, shields and healing. Starts each fight with 1 Radiance. His healing costs his own blood.",
+		blurb: "Swears oaths: keep them to grow Radiance, which powers his Smites, shields and healing. Builds: Smite, Sanctuary or Martyr.",
 		hp: 64,
 		aspect: "presence",
 		starter: PALADIN_STARTER,
