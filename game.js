@@ -5211,6 +5211,8 @@ var MapScene = class extends Phaser.Scene {
 		const panel = notePanel(this, x > 480 ? x - S - 236 : x + S + 6, y - 50, rows, 230, title);
 		c.add([veil, panel]);
 		if (travel) {
+			const need = panel.height + 52;
+			if (panel.y + need > 534) panel.setY(Math.max(6, 534 - need));
 			const b = button(this, panel.x + 115, panel.y + panel.height + 26, "Travel here", () => {
 				this.closeOverlay();
 				travel();
