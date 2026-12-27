@@ -938,8 +938,10 @@ var Combat = class {
 	/** The oath sworn this turn, with what's needed to judge it. */
 	oath = null;
 	rng;
+	earnsGrit;
 	constructor(opts) {
 		this.rng = opts.rng;
+		this.earnsGrit = !!opts.grit;
 		this.player = {
 			side: HERO,
 			name: opts.heroName ?? "Fighter",
@@ -966,6 +968,9 @@ var Combat = class {
 		this.startPlayerTurn();
 	}
 	/** Bonus each companion action gets right now from the hero's Inspiration. */
+	get grit() {
+		return this.player.statuses.grit ?? 0;
+	}
 	get inspiration() {
 		return this.player.statuses.inspiration ?? 0;
 	}
@@ -1160,6 +1165,35 @@ var Combat = class {
 			aim: HERO
 		};
 	}
+	/** Grit is capped so a long fight can't make it absurd. */
+	gainGrit(n) {
+		const st = this.player.statuses;
+		const next = Math.min(10, (st.grit ?? 0) + n);
+		if (next === (st.grit ?? 0)) return;
+		this.events.push({
+			type: "status",
+			target: HERO,
+			status: "grit",
+			amount: next - (st.grit ?? 0)
+		});
+		st.grit = next;
+	}
+	/** An enemy attack landed on the hero: Grit, Battle Scars, and hitting back. */
+	struck(attacker, dealt) {
+		const st = this.player.statuses;
+		if (this.earnsGrit) this.gainGrit(1);
+		if (dealt > 0 && st.scars) {
+			st.strength = (st.strength ?? 0) + st.scars;
+			this.events.push({
+				type: "status",
+				target: HERO,
+				status: "strength",
+				amount: st.scars
+			});
+		}
+		const back = (st.thorns ?? 0) + (st.retaliate ?? 0);
+		if (back > 0) this.hit(attacker, back, this.player);
+	}
 	/** A boss below its threshold drops into its second phase: new moves, maybe more Strength. */
 	checkPhase(e) {
 		const p = e.def.phase2;
@@ -1188,10 +1222,32 @@ var Combat = class {
 		this.turn++;
 		this.taunter = null;
 		this.flanked.clear();
-		this.player.block = 0;
+		const st = this.player.statuses;
+		if (!st.fortify) this.player.block = 0;
+		delete st.retaliate;
+		if (st.plating) {
+			this.player.block += st.plating;
+			this.events.push({
+				type: "block",
+				target: HERO,
+				amount: st.plating
+			});
+		}
 		const banner = this.player.statuses.banner ?? 0;
 		if (banner) this.player.statuses.inspiration = (this.player.statuses.inspiration ?? 0) + banner;
-		this.player.energy = this.player.maxEnergy;
+		this.player.energy = this.player.maxEnergy + (st.berserk ?? 0);
+		if (st.berserk) {
+			const lost = Math.min(2 * st.berserk, this.player.hp - 1);
+			if (lost > 0) {
+				this.player.hp -= lost;
+				this.events.push({
+					type: "hit",
+					target: HERO,
+					amount: lost,
+					blocked: 0
+				});
+			}
+		}
 		for (const c of this.companions) c.block = 0;
 		for (const a of [this.player, ...this.companions]) delete a.statuses.ward;
 		const aura = this.player.statuses.aura && this.radiance;
@@ -1279,14 +1335,15 @@ var Combat = class {
 				const victims = this.targets(eff.to, source, chosen);
 				for (let i = 0; i < (eff.times ?? 1); i++) for (const v of victims) {
 					if (v.hp <= 0) continue;
-					const base = eff.amount + boost + (eff.flank && this.flanked.has(v.side) ? eff.flank : 0);
+					let base = eff.amount + boost + (eff.flank && this.flanked.has(v.side) ? eff.flank : 0) + (eff.perGrit ? eff.perGrit * this.grit : 0) + (eff.fromBlock ? source.block : 0);
+					if (eff.bloodied && source.hp * 2 <= source.maxHp) base *= 2;
 					this.hit(v, attackDamage(source, v, base), source);
 				}
 				break;
 			}
 			case "block": {
 				const who = eff.ally ? [this.companion(eff.ally)].filter((c) => c && c.hp > 0) : eff.to ? this.targets(eff.to, source, chosen) : [source];
-				const amount = (eff.perCompanion ? eff.amount * this.livingCompanions.length : eff.amount) + boost;
+				const amount = (eff.perCompanion ? eff.amount * this.livingCompanions.length : eff.amount) + boost + (eff.perGrit ? eff.perGrit * this.grit : 0);
 				if (amount <= 0) break;
 				for (const r of who) {
 					r.block += amount;
@@ -1340,6 +1397,22 @@ var Combat = class {
 				});
 				break;
 			}
+			case "grit":
+				this.gainGrit(eff.amount);
+				break;
+			case "spendGrit":
+				delete this.player.statuses.grit;
+				break;
+			case "doubleBlock":
+				if (source.block > 0) {
+					this.events.push({
+						type: "block",
+						target: source.side,
+						amount: source.block
+					});
+					source.block *= 2;
+				}
+				break;
 			case "aid":
 				for (const e of this.livingEnemies) {
 					if (eff.heal) {
@@ -1482,6 +1555,7 @@ var Combat = class {
 			blocked
 		});
 		if (this.isEnemy(v)) this.checkPhase(v);
+		if (v === this.player && this.isEnemy(source) && source.hp > 0) this.struck(source, dealt);
 		if (v.hp === 0 && this.isEnemy(v) && v.def.rise && !v.risen) {
 			const e = v;
 			e.risen = true;
@@ -1759,6 +1833,331 @@ var CARDS = {
 			kind: "taunt",
 			who: "self"
 		}]
+	},
+	finishingBlow: {
+		id: "finishingBlow",
+		name: "Finishing Blow",
+		cost: 2,
+		type: "attack",
+		aspect: "wits",
+		targeted: true,
+		rarity: "starter",
+		effects: [{
+			kind: "damage",
+			amount: 7,
+			perGrit: 3
+		}, { kind: "spendGrit" }]
+	},
+	steelResolve: {
+		id: "steelResolve",
+		name: "Steel Resolve",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "block",
+			amount: 4,
+			perGrit: 2
+		}, { kind: "spendGrit" }]
+	},
+	braceForImpact: {
+		id: "braceForImpact",
+		name: "Brace for Impact",
+		cost: 1,
+		type: "skill",
+		aspect: "might",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [block(6), {
+			kind: "grit",
+			amount: 1
+		}]
+	},
+	gritYourTeeth: {
+		id: "gritYourTeeth",
+		name: "Grit Your Teeth",
+		cost: 0,
+		type: "skill",
+		aspect: "might",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "loseHp",
+			amount: 2
+		}, {
+			kind: "grit",
+			amount: 2
+		}]
+	},
+	bullRush: {
+		id: "bullRush",
+		name: "Bull Rush",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "fighter",
+		effects: [dmg(8), {
+			kind: "grit",
+			amount: 1
+		}]
+	},
+	unbowed: {
+		id: "unbowed",
+		name: "Unbowed",
+		cost: 2,
+		type: "attack",
+		aspect: "might",
+		targeted: false,
+		rarity: "rare",
+		pool: "fighter",
+		effects: [
+			{
+				kind: "damage",
+				amount: 4,
+				perGrit: 2,
+				to: "allEnemies"
+			},
+			{
+				kind: "block",
+				amount: 0,
+				perGrit: 2
+			},
+			{ kind: "spendGrit" }
+		]
+	},
+	shieldSlam: {
+		id: "shieldSlam",
+		name: "Shield Slam",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "damage",
+			amount: 0,
+			fromBlock: true
+		}]
+	},
+	bulwark: {
+		id: "bulwark",
+		name: "Bulwark",
+		cost: 2,
+		type: "skill",
+		aspect: "finesse",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [block(12), {
+			kind: "grit",
+			amount: 1
+		}]
+	},
+	entrench: {
+		id: "entrench",
+		name: "Entrench",
+		cost: 1,
+		type: "skill",
+		aspect: "wits",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "fighter",
+		exhaust: true,
+		effects: [{ kind: "doubleBlock" }]
+	},
+	stoneskin: {
+		id: "stoneskin",
+		name: "Stoneskin",
+		cost: 1,
+		type: "power",
+		aspect: "might",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "fighter",
+		effects: [{
+			kind: "status",
+			status: "plating",
+			amount: 4,
+			to: "self"
+		}]
+	},
+	ironWall: {
+		id: "ironWall",
+		name: "Iron Wall",
+		cost: 2,
+		type: "power",
+		aspect: "finesse",
+		targeted: false,
+		rarity: "rare",
+		pool: "fighter",
+		effects: [{
+			kind: "status",
+			status: "fortify",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	battleScars: {
+		id: "battleScars",
+		name: "Battle Scars",
+		cost: 0,
+		type: "power",
+		aspect: "might",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "fighter",
+		effects: [{
+			kind: "status",
+			status: "scars",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	recklessSwing: {
+		id: "recklessSwing",
+		name: "Reckless Swing",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "loseHp",
+			amount: 3
+		}, dmg(15)]
+	},
+	bloodiedBlow: {
+		id: "bloodiedBlow",
+		name: "Bloodied Blow",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "damage",
+			amount: 8,
+			bloodied: true
+		}]
+	},
+	berserk: {
+		id: "berserk",
+		name: "Berserk",
+		cost: 0,
+		type: "power",
+		aspect: "might",
+		targeted: false,
+		rarity: "rare",
+		pool: "fighter",
+		effects: [{
+			kind: "status",
+			status: "berserk",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	spikedShield: {
+		id: "spikedShield",
+		name: "Spiked Shield",
+		cost: 1,
+		type: "power",
+		aspect: "finesse",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "fighter",
+		effects: [{
+			kind: "status",
+			status: "thorns",
+			amount: 2,
+			to: "self"
+		}]
+	},
+	counterStance: {
+		id: "counterStance",
+		name: "Counter Stance",
+		cost: 1,
+		type: "skill",
+		aspect: "finesse",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [block(6), {
+			kind: "status",
+			status: "retaliate",
+			amount: 4,
+			to: "self"
+		}]
+	},
+	standGuard: {
+		id: "standGuard",
+		name: "Stand Guard",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "block",
+			amount: 3,
+			to: "allAllies"
+		}, {
+			kind: "taunt",
+			who: "self"
+		}]
+	},
+	shoulderToShoulder: {
+		id: "shoulderToShoulder",
+		name: "Shoulder to Shoulder",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "common",
+		pool: "fighter",
+		effects: [{
+			kind: "block",
+			amount: 7,
+			to: "weakestCompanion"
+		}, block(5)]
+	},
+	lastBastion: {
+		id: "lastBastion",
+		name: "Last Bastion",
+		cost: 2,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "rare",
+		pool: "fighter",
+		exhaust: true,
+		effects: [
+			{
+				kind: "block",
+				amount: 10,
+				to: "allAllies"
+			},
+			{
+				kind: "taunt",
+				who: "self"
+			},
+			{
+				kind: "status",
+				status: "retaliate",
+				amount: 8,
+				to: "self"
+			}
+		]
 	},
 	battleCry: {
 		id: "battleCry",
@@ -2295,7 +2694,7 @@ var FIGHTER_STARTER = [
 	"guard",
 	"shieldBash",
 	"rally",
-	"readTheField"
+	"finishingBlow"
 ];
 var WARLORD_STARTER = [
 	"strike",
@@ -2328,6 +2727,13 @@ function rewardPool(cls) {
 		return (c.rarity === "common" || c.rarity === "uncommon") && (c.pool === cls || c.pool === "neutral");
 	});
 }
+/** A class's rare cards: offered now and then in place of a normal reward. */
+function rarePool(cls) {
+	return Object.keys(CARDS).filter((id) => {
+		const c = CARDS[id];
+		return c.rarity === "rare" && (c.pool === cls || c.pool === "neutral");
+	});
+}
 var FIGHTER_REWARDS = rewardPool("fighter");
 var WARLORD_REWARDS = rewardPool("warlord");
 var PALADIN_REWARDS = rewardPool("paladin");
@@ -2339,7 +2745,14 @@ var STATUS_NAMES = {
 	banner: "Leadership",
 	radiance: "Radiance",
 	ward: "Ward",
-	aura: "Aura"
+	aura: "Aura",
+	grit: "Grit",
+	fortify: "Iron Wall",
+	plating: "Stoneskin",
+	scars: "Battle Scars",
+	berserk: "Berserk",
+	thorns: "Spikes",
+	retaliate: "Counter"
 };
 var WHO = {
 	allEnemies: " to ALL enemies",
@@ -2359,14 +2772,23 @@ function describeEffects(effects) {
 				const times = e.times && e.times > 1 ? ` ${e.times} times` : "";
 				const flank = e.flank ? ` Deal ${e.amount + e.flank} instead if a companion hit it this turn.` : "";
 				const holy = e.radiant ? " + Radiance" : "";
-				return `Deal ${e.amount}${holy} damage${times}${WHO[e.to ?? "target"] ?? ""}.${flank}`;
+				const extra = (e.perGrit ? ` + ${e.perGrit} per Grit` : "") + (e.fromBlock ? "" : "");
+				const who = WHO[e.to ?? "target"] ?? "";
+				if (e.fromBlock) return `Deal damage equal to your Block${who}.`;
+				const blood = e.bloodied ? " Double if you are at half HP or less." : "";
+				return `Deal ${e.amount}${holy}${extra} damage${times}${who}.${flank}${blood}`;
 			}
 			case "block":
 				if (e.ally) return `${e.name} gains ${e.amount} Block.`;
 				if (e.perCompanion) return `Your whole party gains ${e.amount} Block per companion.`;
 				if (e.to === "allAllies") return `Your whole party gains ${e.amount} Block.`;
 				if (e.to === "hero") return `The hero gains ${e.amount} Block.`;
-				return `Gain ${e.amount}${e.radiant ? " + Radiance" : ""} Block.`;
+				if (e.perGrit && !e.amount) return `Gain ${e.perGrit} Block per Grit.`;
+				if (e.to === "weakestCompanion") return `The most wounded companion gains ${e.amount} Block.`;
+				return `Gain ${e.amount}${e.radiant ? " + Radiance" : ""}${e.perGrit ? ` + ${e.perGrit} per Grit` : ""} Block.`;
+			case "grit": return `Gain ${e.amount} Grit.`;
+			case "spendGrit": return "Spend all your Grit.";
+			case "doubleBlock": return "Double your Block.";
 			case "heal": return `Heal ${e.amount}${e.radiant ? " + Radiance" : ""}${WHO[e.to] ?? ""}.`;
 			case "loseHp": return `Lose ${e.amount} HP.`;
 			case "oath": {
@@ -2384,6 +2806,12 @@ function describeEffects(effects) {
 				if (e.status === "banner") return `Gain ${e.amount} more Inspiration at the start of each turn.`;
 				if (e.status === "ward") return "The most wounded companion can’t lose HP this round.";
 				if (e.status === "aura") return "Each turn, every companion gains Block equal to your Radiance.";
+				if (e.status === "fortify") return "Your Block no longer wears off at the start of your turn.";
+				if (e.status === "plating") return `Gain ${e.amount} Block at the start of each turn.`;
+				if (e.status === "scars") return `Whenever an attack hurts you, gain ${e.amount} Strength.`;
+				if (e.status === "berserk") return "Gain 1 extra energy each turn. Lose 2 HP each turn.";
+				if (e.status === "thorns") return `Hit back for ${e.amount} whenever an enemy attacks you.`;
+				if (e.status === "retaliate") return `Hit back for ${e.amount} when attacked this round.`;
 				if (e.status === "strength" && e.to === "companions") return `Every companion gains ${e.amount} Strength.`;
 				const name = STATUS_NAMES[e.status];
 				if (e.to === "self") return `Gain ${e.amount} ${name}.`;
@@ -2457,7 +2885,27 @@ var ART$1 = {
 	rousingSpeech: "banner",
 	pressTheAttack: "strike",
 	marshal: "read",
-	standardBearer: "banner"
+	standardBearer: "banner",
+	finishingBlow: "bash",
+	steelResolve: "guard",
+	braceForImpact: "guard",
+	gritYourTeeth: "banner",
+	bullRush: "bash",
+	unbowed: "strike",
+	shieldSlam: "bash",
+	bulwark: "guard",
+	entrench: "guard",
+	stoneskin: "guard",
+	ironWall: "guard",
+	battleScars: "banner",
+	recklessSwing: "strike",
+	bloodiedBlow: "strike",
+	berserk: "curse",
+	spikedShield: "bash",
+	counterStance: "guard",
+	standGuard: "banner",
+	shoulderToShoulder: "guard",
+	lastBastion: "banner"
 };
 function artFor(def) {
 	if (ART$1[def.id]) return ART$1[def.id];
@@ -2493,9 +2941,10 @@ function makeCard(scene, x, y, def, playable = true) {
 		rules.setFontSize(size);
 	}
 	parts.push(rules);
-	const kind = order ? "Order" : curse ? "Curse" : TYPE_LABEL[def.type];
+	const rare = def.rarity === "rare";
+	const kind = order ? "Order" : curse ? "Curse" : (rare ? "Rare " : "") + TYPE_LABEL[def.type];
 	const foot = curse ? kind : `${kind} · ${ASPECT[def.aspect].name}`;
-	parts.push(txt(scene, 0, 72, foot, 11, order ? RED_CSS : INK_CSS, { fontStyle: "italic" }).setOrigin(.5));
+	parts.push(txt(scene, 0, 72, foot, 11, order || rare ? RED_CSS : INK_CSS, { fontStyle: "italic" }).setOrigin(.5));
 	c.add(parts);
 	c.setSize(132, 186).setInteractive({ useHandCursor: true });
 	if (!playable) c.setAlpha(.6);
@@ -2563,6 +3012,16 @@ var KEYWORDS = [
 		term: "Lose HP",
 		match: /Lose \d+ HP/,
 		text: "Paid from your own health. Paying never knocks you out."
+	},
+	{
+		term: "Grit",
+		match: /Grit/,
+		text: "Fighter: gain 1 whenever an enemy attack lands on you, blocked or not (up to 10). Lasts the whole fight. Finishers spend it."
+	},
+	{
+		term: "Hit back",
+		match: /Hit back/,
+		text: "Hurts the attacker every time it attacks you, even if your Block stops the blow."
 	}
 ];
 function keywordsIn(def) {
@@ -2583,8 +3042,13 @@ function keywordsIn(def) {
 /** Each class's own mechanic, for the guide and the first-fight tip. */
 var CLASS_HELP = {
 	fighter: {
-		title: "The Fighter",
-		lines: ["Block soaks up hits, Shield Bash makes enemies Vulnerable, and Taunt pulls attacks onto you to protect your companions."]
+		title: "The Fighter: Grit",
+		lines: [
+			"Every enemy attack that lands on you gives you 1 Grit, even if your Block stops it all (up to 10).",
+			"Grit lasts the whole fight. Finishers like Finishing Blow spend it all for a huge hit or a wall of Block.",
+			"Taunt to pull attacks onto yourself: you protect the party and build Grit faster.",
+			"Builds to look for: Iron Wall (Block that stays), Battle Scars (stronger when hurt), Bodyguard (protect and hit back)."
+		]
 	},
 	warlord: {
 		title: "The Warlord: Inspiration",
@@ -2791,7 +3255,7 @@ var CombatScene = class extends Phaser.Scene {
 		const q = this.add.container(68, 24).setDepth(60);
 		q.add([piece(this, "blot_ink", 0, 0, .5).setAlpha(.85), disp(this, 0, 1, "?", 22, PAPER_CSS).setOrigin(.5)]);
 		q.setSize(36, 36).setInteractive({ useHandCursor: true }).on("pointerup", () => this.openGuide(false));
-		if (this.run.fightIndex === 0 && this.run.cls.id !== "fighter" && !TIPPED.has(this.run)) {
+		if (this.run.fightIndex === 0 && !TIPPED.has(this.run)) {
 			TIPPED.add(this.run);
 			this.openGuide(true);
 		}
@@ -2843,7 +3307,10 @@ var CombatScene = class extends Phaser.Scene {
 					text: c.oathProgress() ?? "No oath sworn this turn. Oath cards are free: keep one to gain Radiance, break it to lose half."
 				});
 			}
-			if (cls.id === "fighter") rows.push({ text: CLASS_HELP.fighter.lines[0] });
+			if (cls.id === "fighter") rows.push({
+				term: `Grit ${c.grit}`,
+				text: `${CLASS_HELP.fighter.lines[0]} Finishers spend it.`
+			});
 		} else {
 			const a = c.companions.find((m) => m.side === side);
 			if (a.hp <= 0) rows.push({ text: `${a.def.name} is down and won't act this fight unless revived.` });
@@ -2964,7 +3431,11 @@ var CombatScene = class extends Phaser.Scene {
 			icon: "up",
 			value: String(c.radiance),
 			move: c.oathProgress() ?? "Radiance"
-		} : void 0);
+		} : {
+			icon: "up",
+			value: String(c.grit),
+			move: c.grit ? `Grit ${c.grit}: finishers hit harder` : "Grit: take hits to earn it"
+		});
 		c.companions.forEach((a) => this.drawCompanionStats(a));
 		const shade = {
 			stroke: INK_CSS,
@@ -3402,7 +3873,13 @@ var KW_FOR = {
 	strength: "Adds that much damage to every hit.",
 	banner: "Gain that much Inspiration at the start of every turn.",
 	ward: "Can't lose HP this round.",
-	aura: "Each turn, every companion gains Block equal to your Radiance."
+	aura: "Each turn, every companion gains Block equal to your Radiance.",
+	fortify: "Iron Wall: your Block no longer wears off at the start of your turn.",
+	plating: "Stoneskin: gain this much Block at the start of each turn.",
+	scars: "Battle Scars: whenever an attack hurts you, gain this much Strength.",
+	berserk: "Berserk: 1 extra energy each turn, and lose 2 HP each turn.",
+	thorns: "Spikes: deal this much damage back to every enemy that attacks you.",
+	retaliate: "Counter: this round, deal this much damage back to every enemy that attacks you."
 };
 function hpLine(who, taunting) {
 	const tags = statusText(who.statuses);
@@ -3433,12 +3910,18 @@ function statusName(s) {
 		banner: "Leadership",
 		radiance: "Radiance",
 		ward: "Warded",
-		aura: "Aura"
+		aura: "Aura",
+		fortify: "Iron Wall",
+		plating: "Stoneskin",
+		scars: "Battle Scars",
+		berserk: "Berserk",
+		thorns: "Spikes",
+		retaliate: "Counter"
 	}[s] ?? s;
 }
 /** Status tags under a health bar (Inspiration has its own line in the band). */
 function statusText(st) {
-	return Object.entries(st).filter(([k, n]) => n && k !== "inspiration" && k !== "radiance" && k !== "banner").map(([k, n]) => `${statusName(k)} ${n}`);
+	return Object.entries(st).filter(([k, n]) => n && k !== "inspiration" && k !== "radiance" && k !== "banner" && k !== "grit").map(([k, n]) => k === "fortify" ? "Iron Wall" : `${statusName(k)} ${n}`);
 }
 /** What one flipped card contributes to a check of the given aspect. */
 function cardValue(card, aspect) {
@@ -4030,7 +4513,7 @@ var CLASSES = {
 		id: "fighter",
 		name: "The Fighter",
 		tagline: "The protector",
-		blurb: "Block, Taunt and heavy blows. Strong alone, and keeps the party alive.",
+		blurb: "Earns Grit every time he is hit, then spends it on crushing finishers. Builds: Iron Wall, Battle Scars or Bodyguard.",
 		hp: 60,
 		aspect: "might",
 		starter: FIGHTER_STARTER,
@@ -4638,6 +5121,9 @@ var FIGHTER_HP = CLASSES.fighter.hp;
 var POST_FIGHT_HEAL = .15;
 /** Recruit offers appear after these fights (0-based index of the fight just won). Stand-in for map recruiting. */
 var RECRUIT_AFTER = [0, 2];
+/** Chance one of the three card rewards is a rare (after elites and the boss: higher). */
+var RARE_CHANCE = .12;
+var RARE_CHANCE_ELITE = .6;
 /** Fraction of max HP a camp's rest restores (hero and companions). */
 var CAMP_HEAL = .4;
 var PRICES = {
@@ -4653,6 +5139,8 @@ var Run = class {
 	rng;
 	cls;
 	deck = [];
+	/** What the fight just won was (for its rewards). */
+	lastFightKind = null;
 	party = [];
 	hp = FIGHTER_HP;
 	maxHp = FIGHTER_HP;
@@ -4698,7 +5186,8 @@ var Run = class {
 			enemies: ids.map((id) => ENEMIES[id]),
 			party: this.party.map((m) => ({ ...m })),
 			heroName: this.cls.name.replace(/^The /, ""),
-			heroStatuses: this.cls.startStatuses
+			heroStatuses: this.cls.startStatuses,
+			grit: this.cls.id === "fighter"
 		});
 	}
 	/** Call after a won fight: carries HP over and applies the post-fight heal. Returns hero HP healed. */
@@ -4715,6 +5204,7 @@ var Run = class {
 		if (this.mode === "gauntlet") this.pendingRecruit = RECRUIT_AFTER.includes(justWon) && this.party.length < 2;
 		else {
 			const kind = this.pendingFight?.kind;
+			this.lastFightKind = kind ?? null;
 			this.lastGold = kind === "elite" ? 30 + Math.floor(this.rng() * 11) : kind === "lair" ? 12 + Math.floor(this.rng() * 7) : 0;
 			this.gold += this.lastGold;
 			this.map.here.done = true;
@@ -4926,7 +5416,11 @@ var Run = class {
 		this.pendingRecruit = false;
 	}
 	rewardChoices(n = 3) {
-		return pickN(this.rng, this.cls.rewards, n);
+		const picks = pickN(this.rng, this.cls.rewards, n);
+		const rares = rarePool(this.cls.id).filter((id) => !this.deck.some((c) => c.def.id === id && CARDS[id].type === "power"));
+		const chance = this.lastFightKind === "elite" || this.lastFightKind === "boss" ? RARE_CHANCE_ELITE : RARE_CHANCE;
+		if (rares.length && this.rng() < chance) picks[Math.floor(this.rng() * picks.length)] = rares[Math.floor(this.rng() * rares.length)];
+		return picks;
 	}
 	eatRation() {
 		if (this.rations <= 0 || this.hp >= this.maxHp) return 0;
