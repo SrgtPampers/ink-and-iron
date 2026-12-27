@@ -322,7 +322,8 @@ var ART$2 = [
 	"wolf",
 	"brute",
 	"warchief",
-	"spider"
+	"spider",
+	"archer"
 ];
 /** Loads the ink art and UI pieces, then opens the title screen. */
 var BootScene = class extends Phaser.Scene {
