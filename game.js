@@ -308,6 +308,8 @@ var MAP_UI = [
 		"boss"
 	].map((k) => `mapic_${k}`)
 ];
+/** Regions with their own battle background so far. */
+var BG_REGIONS = ["forest"];
 var ART$2 = [
 	"fighter",
 	"warlord",
@@ -337,6 +339,7 @@ var BootScene = class extends Phaser.Scene {
 		}).setOrigin(.5);
 		this.load.on("progress", (p) => bar.setSize(300 * p, 6));
 		this.load.image("arena", "art/arena.jpg");
+		for (const r of BG_REGIONS) this.load.image(`bg_${r}`, `art/bg_${r}.jpg`);
 		this.load.image("parchment", "art/parchment.jpg");
 		for (const k of ART$2) this.load.image(k, `art/${k}.png`);
 		for (const k of UI) this.load.image(k, `ui/${k}.png`);
