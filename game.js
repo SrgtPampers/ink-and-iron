@@ -1091,7 +1091,7 @@ var Combat = class {
 			this.tick(c);
 		}
 		if (this.oath?.id === "vengeance" && this.oath.kills > 0) this.judgeOath(true);
-		delete this.player.statuses.inspiration;
+		if (!this.player.statuses.keepInspiration) delete this.player.statuses.inspiration;
 		this.checkOutcome();
 		if (this.outcome !== "ongoing") return;
 		for (const e of this.livingEnemies) {
@@ -1291,6 +1291,15 @@ var Combat = class {
 			target: c.side,
 			name: move.name
 		});
+		const drill = this.player.statuses.drill;
+		if (drill) {
+			this.player.block += drill;
+			this.events.push({
+				type: "block",
+				target: HERO,
+				amount: drill
+			});
+		}
 		for (const eff of move.effects) {
 			if (this.livingEnemies.length === 0) return;
 			this.resolve(eff, c, void 0);
@@ -1306,6 +1315,10 @@ var Combat = class {
 			return [this.attackTargetOf(source)];
 		}
 		const foes = this.livingEnemies;
+		if (this.isCompanion(source) && (to === void 0 || to === "target" || to === "weakestEnemy" || to === "strongestEnemy")) {
+			const marked = foes.filter((e) => e.statuses.marked).sort((a, b) => (b.statuses.marked ?? 0) - (a.statuses.marked ?? 0));
+			if (marked.length) return [marked[0]];
+		}
 		const byHp = (list, dir) => list.length ? [list.reduce((a, b) => (b.hp - a.hp) * dir < 0 ? b : a)] : [];
 		switch (to ?? "target") {
 			case "self": return [source];
@@ -1329,13 +1342,13 @@ var Combat = class {
 	}
 	resolve(eff, source, chosen) {
 		const holy = source === this.player && "radiant" in eff && eff.radiant ? this.radiance : 0;
-		const boost = (this.isCompanion(source) ? this.inspiration : 0) + holy;
+		const boost = (this.isCompanion(source) ? this.inspiration + (this.player.statuses.veteran ?? 0) : 0) + holy;
 		switch (eff.kind) {
 			case "damage": {
 				const victims = this.targets(eff.to, source, chosen);
 				for (let i = 0; i < (eff.times ?? 1); i++) for (const v of victims) {
 					if (v.hp <= 0) continue;
-					let base = eff.amount + boost + (eff.flank && this.flanked.has(v.side) ? eff.flank : 0) + (eff.perGrit ? eff.perGrit * this.grit : 0) + (eff.fromBlock ? source.block : 0);
+					let base = eff.amount + boost + (eff.flank && this.flanked.has(v.side) ? eff.flank : 0) + (eff.perGrit ? eff.perGrit * this.grit : 0) + (eff.fromBlock ? source.block : 0) + (eff.perInspiration ? eff.perInspiration * this.inspiration : 0) + (eff.ifMarked && v.statuses.marked ? eff.ifMarked : 0) + (this.isCompanion(source) ? v.statuses.marked ?? 0 : 0);
 					if (eff.bloodied && source.hp * 2 <= source.maxHp) base *= 2;
 					this.hit(v, attackDamage(source, v, base), source);
 				}
@@ -1343,7 +1356,7 @@ var Combat = class {
 			}
 			case "block": {
 				const who = eff.ally ? [this.companion(eff.ally)].filter((c) => c && c.hp > 0) : eff.to ? this.targets(eff.to, source, chosen) : [source];
-				const amount = (eff.perCompanion ? eff.amount * this.livingCompanions.length : eff.amount) + boost + (eff.perGrit ? eff.perGrit * this.grit : 0);
+				const amount = (eff.perCompanion ? eff.amount * this.livingCompanions.length : eff.amount) + boost + (eff.perGrit ? eff.perGrit * this.grit : 0) + (eff.perLeadership ? eff.perLeadership * (this.player.statuses.banner ?? 0) : 0);
 				if (amount <= 0) break;
 				for (const r of who) {
 					r.block += amount;
@@ -1459,15 +1472,17 @@ var Combat = class {
 				for (let i = 0; i < eff.times && c && c.hp > 0; i++) this.act(c);
 				break;
 			}
-			case "inspire":
-				this.player.statuses.inspiration = this.inspiration + eff.amount;
+			case "inspire": {
+				const n = eff.amount + (eff.perLeadership ? eff.perLeadership * (this.player.statuses.banner ?? 0) : 0);
+				this.player.statuses.inspiration = this.inspiration + n;
 				this.events.push({
 					type: "status",
 					target: HERO,
 					status: "inspiration",
-					amount: eff.amount
+					amount: n
 				});
 				break;
+			}
 			case "commandAll":
 				for (let i = 0; i < eff.times; i++) for (const c of this.livingCompanions) {
 					if (this.livingEnemies.length === 0) break;
@@ -2353,6 +2368,268 @@ var CARDS = {
 			amount: 2
 		}]
 	},
+	doubleTime: {
+		id: "doubleTime",
+		name: "Double Time",
+		cost: 2,
+		type: "skill",
+		aspect: "wits",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "warlord",
+		effects: [{
+			kind: "commandAll",
+			times: 2
+		}]
+	},
+	onMyMark: {
+		id: "onMyMark",
+		name: "On My Signal",
+		cost: 1,
+		type: "skill",
+		aspect: "wits",
+		targeted: false,
+		rarity: "common",
+		pool: "warlord",
+		effects: [{
+			kind: "inspire",
+			amount: 3
+		}, {
+			kind: "commandAll",
+			times: 1,
+			drain: true
+		}]
+	},
+	drillSergeant: {
+		id: "drillSergeant",
+		name: "Drill Sergeant",
+		cost: 1,
+		type: "power",
+		aspect: "might",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "warlord",
+		effects: [{
+			kind: "status",
+			status: "drill",
+			amount: 3,
+			to: "self"
+		}]
+	},
+	fieldPromotion: {
+		id: "fieldPromotion",
+		name: "Field Promotion",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "warlord",
+		exhaust: true,
+		effects: [{
+			kind: "heal",
+			amount: 8,
+			to: "companions"
+		}, {
+			kind: "status",
+			status: "strength",
+			amount: 1,
+			to: "companions"
+		}]
+	},
+	eliteGuard: {
+		id: "eliteGuard",
+		name: "Elite Guard",
+		cost: 2,
+		type: "power",
+		aspect: "presence",
+		targeted: false,
+		rarity: "rare",
+		pool: "warlord",
+		effects: [{
+			kind: "status",
+			status: "veteran",
+			amount: 2,
+			to: "self"
+		}]
+	},
+	holdTheColors: {
+		id: "holdTheColors",
+		name: "Hold the Colors",
+		cost: 1,
+		type: "skill",
+		aspect: "might",
+		targeted: false,
+		rarity: "common",
+		pool: "warlord",
+		effects: [{
+			kind: "block",
+			amount: 5,
+			perLeadership: 3
+		}]
+	},
+	rallyStrike: {
+		id: "rallyStrike",
+		name: "Rally Strike",
+		cost: 1,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "common",
+		pool: "warlord",
+		effects: [{
+			kind: "damage",
+			amount: 5,
+			perInspiration: 3
+		}]
+	},
+	battleHymn: {
+		id: "battleHymn",
+		name: "Battle Hymn",
+		cost: 1,
+		type: "skill",
+		aspect: "presence",
+		targeted: false,
+		rarity: "uncommon",
+		pool: "warlord",
+		effects: [{
+			kind: "inspire",
+			amount: 1,
+			perLeadership: 2
+		}, {
+			kind: "draw",
+			amount: 1
+		}]
+	},
+	leadTheCharge: {
+		id: "leadTheCharge",
+		name: "Lead the Charge",
+		cost: 2,
+		type: "attack",
+		aspect: "might",
+		targeted: true,
+		rarity: "uncommon",
+		pool: "warlord",
+		effects: [dmg(10), {
+			kind: "status",
+			status: "banner",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	griffinBanner: {
+		id: "griffinBanner",
+		name: "Griffin Banner",
+		cost: 2,
+		type: "power",
+		aspect: "presence",
+		targeted: false,
+		rarity: "rare",
+		pool: "warlord",
+		effects: [{
+			kind: "status",
+			status: "keepInspiration",
+			amount: 1,
+			to: "self"
+		}]
+	},
+	markTarget: {
+		id: "markTarget",
+		name: "Mark Target",
+		cost: 1,
+		type: "skill",
+		aspect: "wits",
+		targeted: true,
+		rarity: "common",
+		pool: "warlord",
+		effects: [{
+			kind: "status",
+			status: "marked",
+			amount: 3,
+			to: "target"
+		}, {
+			kind: "draw",
+			amount: 1
+		}]
+	},
+	spotter: {
+		id: "spotter",
+		name: "Spotter",
+		cost: 0,
+		type: "skill",
+		aspect: "finesse",
+		targeted: true,
+		rarity: "common",
+		pool: "warlord",
+		effects: [{
+			kind: "status",
+			status: "marked",
+			amount: 1,
+			to: "target"
+		}, {
+			kind: "status",
+			status: "vulnerable",
+			amount: 1,
+			to: "target"
+		}]
+	},
+	exploitWeakness: {
+		id: "exploitWeakness",
+		name: "Exploit Weakness",
+		cost: 1,
+		type: "attack",
+		aspect: "finesse",
+		targeted: true,
+		rarity: "common",
+		pool: "warlord",
+		effects: [{
+			kind: "damage",
+			amount: 6,
+			ifMarked: 6
+		}]
+	},
+	pincer: {
+		id: "pincer",
+		name: "Pincer Movement",
+		cost: 2,
+		type: "attack",
+		aspect: "wits",
+		targeted: true,
+		rarity: "uncommon",
+		pool: "warlord",
+		effects: [
+			{
+				kind: "status",
+				status: "marked",
+				amount: 2,
+				to: "target"
+			},
+			dmg(6),
+			{
+				kind: "commandAll",
+				times: 1
+			}
+		]
+	},
+	killOrder: {
+		id: "killOrder",
+		name: "Kill Order",
+		cost: 2,
+		type: "skill",
+		aspect: "wits",
+		targeted: true,
+		rarity: "rare",
+		pool: "warlord",
+		effects: [{
+			kind: "status",
+			status: "marked",
+			amount: 5,
+			to: "target"
+		}, {
+			kind: "commandAll",
+			times: 1
+		}]
+	},
 	smite: {
 		id: "smite",
 		name: "Smite",
@@ -2752,7 +3029,11 @@ var STATUS_NAMES = {
 	scars: "Battle Scars",
 	berserk: "Berserk",
 	thorns: "Spikes",
-	retaliate: "Counter"
+	retaliate: "Counter",
+	drill: "Drill",
+	veteran: "Veterans",
+	keepInspiration: "Griffin Banner",
+	marked: "Mark"
 };
 var WHO = {
 	allEnemies: " to ALL enemies",
@@ -2775,7 +3056,8 @@ function describeEffects(effects) {
 				const extra = (e.perGrit ? ` + ${e.perGrit} per Grit` : "") + (e.fromBlock ? "" : "");
 				const who = WHO[e.to ?? "target"] ?? "";
 				if (e.fromBlock) return `Deal damage equal to your Block${who}.`;
-				const blood = e.bloodied ? " Double if you are at half HP or less." : "";
+				const blood = (e.bloodied ? " Double if you are at half HP or less." : "") + (e.ifMarked ? ` +${e.ifMarked} if it is Marked.` : "");
+				if (e.perInspiration) return `Deal ${e.amount} + ${e.perInspiration} per Inspiration damage${who}.`;
 				return `Deal ${e.amount}${holy}${extra} damage${times}${who}.${flank}${blood}`;
 			}
 			case "block":
@@ -2784,6 +3066,7 @@ function describeEffects(effects) {
 				if (e.to === "allAllies") return `Your whole party gains ${e.amount} Block.`;
 				if (e.to === "hero") return `The hero gains ${e.amount} Block.`;
 				if (e.perGrit && !e.amount) return `Gain ${e.perGrit} Block per Grit.`;
+				if (e.perLeadership) return `Gain ${e.amount} + ${e.perLeadership} per Leadership Block.`;
 				if (e.to === "weakestCompanion") return `The most wounded companion gains ${e.amount} Block.`;
 				return `Gain ${e.amount}${e.radiant ? " + Radiance" : ""}${e.perGrit ? ` + ${e.perGrit} per Grit` : ""} Block.`;
 			case "grit": return `Gain ${e.amount} Grit.`;
@@ -2799,13 +3082,21 @@ function describeEffects(effects) {
 			case "energy": return `Gain ${e.amount} energy.`;
 			case "command": return e.times > 1 ? `${e.name} acts ${e.times} times now.` : `${e.name} acts now.`;
 			case "taunt": return e.who === "self" ? "Enemies attack you this turn." : `Enemies attack ${e.name} this turn.`;
-			case "inspire": return `Gain ${e.amount} Inspiration.`;
-			case "commandAll": return e.drain ? "Every companion acts now. Then lose all Inspiration." : "Every companion acts now.";
+			case "inspire":
+				if (e.perLeadership) return `Gain ${e.amount ? `${e.amount} + ` : ""}${e.perLeadership} Inspiration per Leadership.`;
+				return `Gain ${e.amount} Inspiration.`;
+			case "commandAll":
+				if (e.times > 1) return `Every companion acts ${e.times === 2 ? "twice" : `${e.times} times`} now.`;
+				return e.drain ? "Every companion acts now. Then lose all Inspiration." : "Every companion acts now.";
 			case "revive": return e.amount >= 99 ? "Revive a downed companion at full HP." : `Revive a downed companion with ${e.amount} HP.`;
 			case "status": {
 				if (e.status === "banner") return `Gain ${e.amount} more Inspiration at the start of each turn.`;
 				if (e.status === "ward") return "The most wounded companion can’t lose HP this round.";
 				if (e.status === "aura") return "Each turn, every companion gains Block equal to your Radiance.";
+				if (e.status === "drill") return `Whenever a companion acts, gain ${e.amount} Block.`;
+				if (e.status === "veteran") return `Every companion action gets +${e.amount}, on top of Inspiration.`;
+				if (e.status === "keepInspiration") return "Inspiration no longer resets when your turn ends.";
+				if (e.status === "marked") return `Mark ${e.amount}: companions attack it first and deal +${e.amount} to it.`;
 				if (e.status === "fortify") return "Your Block no longer wears off at the start of your turn.";
 				if (e.status === "plating") return `Gain ${e.amount} Block at the start of each turn.`;
 				if (e.status === "scars") return `Whenever an attack hurts you, gain ${e.amount} Strength.`;
@@ -2901,6 +3192,21 @@ var ART$1 = {
 	recklessSwing: "strike",
 	bloodiedBlow: "strike",
 	berserk: "curse",
+	doubleTime: "volley",
+	onMyMark: "volley",
+	drillSergeant: "banner",
+	fieldPromotion: "heal",
+	eliteGuard: "banner",
+	holdTheColors: "guard",
+	rallyStrike: "strike",
+	battleHymn: "banner",
+	leadTheCharge: "bash",
+	griffinBanner: "banner",
+	markTarget: "read",
+	spotter: "read",
+	exploitWeakness: "strike",
+	pincer: "volley",
+	killOrder: "read",
 	spikedShield: "bash",
 	counterStance: "guard",
 	standGuard: "banner",
@@ -3014,6 +3320,16 @@ var KEYWORDS = [
 		text: "Paid from your own health. Paying never knocks you out."
 	},
 	{
+		term: "Mark",
+		match: /Mark/,
+		text: "Warlord: companions attack the most-Marked enemy first and deal that much extra to it. Lasts until it dies."
+	},
+	{
+		term: "Leadership",
+		match: /per Leadership/,
+		text: "Leadership: the Inspiration you gain at the start of each turn (the Warlord starts with 1)."
+	},
+	{
 		term: "Grit",
 		match: /Grit/,
 		text: "Fighter: gain 1 whenever an enemy attack lands on you, blocked or not (up to 10). Lasts the whole fight. Finishers spend it."
@@ -3056,7 +3372,8 @@ var CLASS_HELP = {
 			"Your cards build Inspiration. Each companion action gets +1 damage, Block or healing per point.",
 			"Companions act after your turn, so build Inspiration first, then end your turn and watch them cash it in.",
 			"You gain 1 Inspiration every turn. It resets when your turn ends, so spend it.",
-			"Forward! makes every companion act right now, with the bonus."
+			"Forward! makes every companion act right now, with the bonus.",
+			"Builds to look for: Command (the whole party acts again and again), Banner (Leadership that keeps growing), Tactics (Mark a target and tear it apart)."
 		]
 	},
 	paladin: {
@@ -3879,6 +4196,10 @@ var KW_FOR = {
 	scars: "Battle Scars: whenever an attack hurts you, gain this much Strength.",
 	berserk: "Berserk: 1 extra energy each turn, and lose 2 HP each turn.",
 	thorns: "Spikes: deal this much damage back to every enemy that attacks you.",
+	drill: "Drill: gain this much Block whenever a companion acts.",
+	veteran: "Veterans: every companion action gets this much extra.",
+	keepInspiration: "Griffin Banner: Inspiration no longer resets when your turn ends.",
+	marked: "Marked: companions attack it first and deal this much extra to it.",
 	retaliate: "Counter: this round, deal this much damage back to every enemy that attacks you."
 };
 function hpLine(who, taunting) {
@@ -3916,12 +4237,16 @@ function statusName(s) {
 		scars: "Battle Scars",
 		berserk: "Berserk",
 		thorns: "Spikes",
-		retaliate: "Counter"
+		retaliate: "Counter",
+		drill: "Drill",
+		veteran: "Veterans",
+		keepInspiration: "Griffin Banner",
+		marked: "Marked"
 	}[s] ?? s;
 }
 /** Status tags under a health bar (Inspiration has its own line in the band). */
 function statusText(st) {
-	return Object.entries(st).filter(([k, n]) => n && k !== "inspiration" && k !== "radiance" && k !== "banner" && k !== "grit").map(([k, n]) => k === "fortify" ? "Iron Wall" : `${statusName(k)} ${n}`);
+	return Object.entries(st).filter(([k, n]) => n && k !== "inspiration" && k !== "radiance" && k !== "banner" && k !== "grit").map(([k, n]) => k === "fortify" || k === "keepInspiration" ? statusName(k) : `${statusName(k)} ${n}`);
 }
 /** What one flipped card contributes to a check of the given aspect. */
 function cardValue(card, aspect) {
@@ -4525,7 +4850,7 @@ var CLASSES = {
 		id: "warlord",
 		name: "The Warlord",
 		tagline: "The commander",
-		blurb: "Weaker alone, but his Inspiration powers up every companion action. Gains 1 Inspiration every turn and starts with a companion.",
+		blurb: "His Inspiration powers up every companion action; starts with a companion. Builds: Command, Banner or Tactics.",
 		hp: 56,
 		aspect: "wits",
 		starter: WARLORD_STARTER,
