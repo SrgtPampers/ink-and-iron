@@ -442,6 +442,244 @@ var COMPANIONS = {
 	}
 };
 var ALL_COMPANIONS = Object.keys(COMPANIONS);
+// src/game/enemies.ts
+var ENEMIES = {
+	goblin: {
+		id: "goblin",
+		name: "Goblin Cutthroat",
+		hp: [20, 24],
+		pattern: "random-no-repeat",
+		moves: [{
+			name: "Stab",
+			intent: ["attack"],
+			effects: [{
+				kind: "damage",
+				amount: 8
+			}]
+		}, {
+			name: "Dirty Trick",
+			intent: ["attack", "debuff"],
+			effects: [{
+				kind: "damage",
+				amount: 5
+			}, {
+				kind: "status",
+				status: "weak",
+				amount: 1,
+				to: "target"
+			}]
+		}]
+	},
+	slime: {
+		id: "slime",
+		name: "Bog Slime",
+		hp: [40, 44],
+		pattern: "cycle",
+		moves: [{
+			name: "Slam",
+			intent: ["attack"],
+			effects: [{
+				kind: "damage",
+				amount: 13
+			}]
+		}, {
+			name: "Ooze",
+			intent: ["defend", "buff"],
+			effects: [{
+				kind: "block",
+				amount: 9
+			}, {
+				kind: "status",
+				status: "strength",
+				amount: 2,
+				to: "self"
+			}]
+		}]
+	},
+	wolf: {
+		id: "wolf",
+		name: "Dire Wolf",
+		hp: [32, 36],
+		pattern: "cycle",
+		moves: [
+			{
+				name: "Bite",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 8
+				}]
+			},
+			{
+				name: "Maul",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 4,
+					times: 3
+				}]
+			},
+			{
+				name: "Howl",
+				intent: ["buff"],
+				effects: [{
+					kind: "status",
+					status: "strength",
+					amount: 2,
+					to: "self"
+				}]
+			}
+		]
+	},
+	brute: {
+		id: "brute",
+		name: "Bandit Brute",
+		hp: [64, 68],
+		pattern: "cycle",
+		moves: [
+			{
+				name: "Jab",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 10
+				}]
+			},
+			{
+				name: "Brace",
+				intent: ["defend", "debuff"],
+				effects: [{
+					kind: "block",
+					amount: 14
+				}, {
+					kind: "status",
+					status: "vulnerable",
+					amount: 2,
+					to: "target"
+				}]
+			},
+			{
+				name: "Crush",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 20
+				}]
+			}
+		]
+	},
+	runt: {
+		id: "runt",
+		name: "Goblin Runt",
+		art: "goblin",
+		hp: [11, 13],
+		pattern: "random-no-repeat",
+		moves: [{
+			name: "Stab",
+			intent: ["attack"],
+			effects: [{
+				kind: "damage",
+				amount: 5
+			}]
+		}, {
+			name: "Jeer",
+			intent: ["debuff"],
+			effects: [{
+				kind: "status",
+				status: "weak",
+				amount: 1,
+				to: "target"
+			}]
+		}]
+	},
+	warchief: {
+		id: "warchief",
+		name: "Grukk the Warchief",
+		hp: [66, 70],
+		pattern: "cycle",
+		boss: true,
+		moves: [
+			{
+				name: "War Drum",
+				desc: "War Drum: goblins +1 Strength",
+				intent: ["buff"],
+				effects: [{
+					kind: "rally",
+					amount: 1
+				}, {
+					kind: "block",
+					amount: 5
+				}]
+			},
+			{
+				name: "Bone Club",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 11
+				}]
+			},
+			{
+				name: "Call the Horde",
+				desc: "Call the Horde: Block + goblins",
+				intent: ["defend", "buff"],
+				effects: [{
+					kind: "block",
+					amount: 8
+				}, {
+					kind: "summon",
+					enemy: "runt",
+					max: 2
+				}]
+			}
+		],
+		phase2: {
+			at: .5,
+			shout: "Grukk drops the drum!",
+			strength: 1,
+			moves: [
+				{
+					name: "Cleaver",
+					intent: ["attack"],
+					effects: [{
+						kind: "damage",
+						amount: 14
+					}]
+				},
+				{
+					name: "Rampage",
+					intent: ["attack"],
+					effects: [{
+						kind: "damage",
+						amount: 4,
+						times: 3
+					}]
+				},
+				{
+					name: "Roar",
+					desc: "Roar: Block + goblins",
+					intent: ["defend", "buff"],
+					effects: [{
+						kind: "block",
+						amount: 10
+					}, {
+						kind: "summon",
+						enemy: "runt",
+						max: 2
+					}]
+				}
+			]
+		}
+	}
+};
+/** Placeholder run structure until the hex map exists: escalating fights. */
+var GAUNTLET = [
+	["goblin"],
+	["wolf"],
+	["goblin", "goblin"],
+	["slime", "goblin"],
+	["brute"]
+];
 // src/game/rng.ts
 function makeRng(seed) {
 	let a = seed >>> 0;
@@ -548,22 +786,7 @@ var Combat = class {
 			nextMove: 0,
 			lastMove: -1
 		}));
-		this.enemies = opts.enemies.map((def, i) => {
-			const hp = Math.round(randInt(this.rng, def.hp[0], def.hp[1]) * (1 + ENEMY_HP_PER_COMPANION * this.companions.length));
-			return {
-				side: `enemy:${i}`,
-				name: def.name,
-				uid: i,
-				def,
-				hp,
-				maxHp: hp,
-				block: 0,
-				statuses: this.companions.length ? { strength: 1 * this.companions.length } : {},
-				nextMove: 0,
-				lastMove: -1,
-				aim: HERO
-			};
-		});
+		this.enemies = opts.enemies.map((def, i) => this.makeEnemy(def, i));
 		this.drawPile = shuffle(this.rng, opts.deck);
 		this.startPlayerTurn();
 	}
@@ -746,6 +969,46 @@ var Combat = class {
 			this.hand.push(this.drawPile.pop());
 		}
 	}
+	makeEnemy(def, uid) {
+		const hp = Math.round(randInt(this.rng, def.hp[0], def.hp[1]) * (1 + ENEMY_HP_PER_COMPANION * this.companions.length));
+		return {
+			side: `enemy:${uid}`,
+			name: def.name,
+			uid,
+			def,
+			hp,
+			maxHp: hp,
+			block: 0,
+			statuses: this.companions.length ? { strength: 1 * this.companions.length } : {},
+			nextMove: 0,
+			lastMove: -1,
+			aim: HERO
+		};
+	}
+	/** A boss below its threshold drops into its second phase: new moves, maybe more Strength. */
+	checkPhase(e) {
+		const p = e.def.phase2;
+		if (!p || e.enraged || e.hp <= 0 || e.hp > e.maxHp * p.at) return;
+		e.enraged = true;
+		e.def = {
+			...e.def,
+			moves: p.moves
+		};
+		e.lastMove = -1;
+		e.nextMove = 0;
+		if (p.strength) e.statuses.strength = (e.statuses.strength ?? 0) + p.strength;
+		this.events.push({
+			type: "act",
+			target: e.side,
+			name: p.shout
+		});
+		if (p.strength) this.events.push({
+			type: "status",
+			target: e.side,
+			status: "strength",
+			amount: p.strength
+		});
+	}
 	startPlayerTurn() {
 		this.turn++;
 		this.taunter = null;
@@ -880,6 +1143,34 @@ var Combat = class {
 				}
 				break;
 			}
+			case "summon": {
+				const standing = this.livingEnemies;
+				if (standing.length >= 3 || standing.filter((e) => e.def.id === eff.enemy).length >= eff.max) break;
+				const def = ENEMIES[eff.enemy];
+				if (!def) break;
+				const e = this.makeEnemy(def, this.enemies.length);
+				e.nextMove = this.chooseMove(e);
+				e.aim = HERO;
+				this.enemies.push(e);
+				this.events.push({
+					type: "act",
+					target: e.side,
+					name: "Reinforcement!"
+				});
+				break;
+			}
+			case "rally":
+				for (const e of this.livingEnemies) {
+					if (e === source) continue;
+					e.statuses.strength = (e.statuses.strength ?? 0) + eff.amount;
+					this.events.push({
+						type: "status",
+						target: e.side,
+						status: "strength",
+						amount: eff.amount
+					});
+				}
+				break;
 			case "draw":
 				if (source === this.player) this.drawCards(eff.amount);
 				break;
@@ -986,6 +1277,7 @@ var Combat = class {
 			amount: amount - blocked,
 			blocked
 		});
+		if (this.isEnemy(v)) this.checkPhase(v);
 		if (v.hp === 0) {
 			if (this.oath && this.isEnemy(v)) this.oath.kills++;
 			this.events.push({
@@ -1008,141 +1300,6 @@ var Combat = class {
 		else if (this.livingEnemies.length === 0) this.outcome = "won";
 	}
 };
-// src/game/enemies.ts
-var ENEMIES = {
-	goblin: {
-		id: "goblin",
-		name: "Goblin Cutthroat",
-		hp: [20, 24],
-		pattern: "random-no-repeat",
-		moves: [{
-			name: "Stab",
-			intent: ["attack"],
-			effects: [{
-				kind: "damage",
-				amount: 8
-			}]
-		}, {
-			name: "Dirty Trick",
-			intent: ["attack", "debuff"],
-			effects: [{
-				kind: "damage",
-				amount: 5
-			}, {
-				kind: "status",
-				status: "weak",
-				amount: 1,
-				to: "target"
-			}]
-		}]
-	},
-	slime: {
-		id: "slime",
-		name: "Bog Slime",
-		hp: [40, 44],
-		pattern: "cycle",
-		moves: [{
-			name: "Slam",
-			intent: ["attack"],
-			effects: [{
-				kind: "damage",
-				amount: 13
-			}]
-		}, {
-			name: "Ooze",
-			intent: ["defend", "buff"],
-			effects: [{
-				kind: "block",
-				amount: 9
-			}, {
-				kind: "status",
-				status: "strength",
-				amount: 2,
-				to: "self"
-			}]
-		}]
-	},
-	wolf: {
-		id: "wolf",
-		name: "Dire Wolf",
-		hp: [32, 36],
-		pattern: "cycle",
-		moves: [
-			{
-				name: "Bite",
-				intent: ["attack"],
-				effects: [{
-					kind: "damage",
-					amount: 8
-				}]
-			},
-			{
-				name: "Maul",
-				intent: ["attack"],
-				effects: [{
-					kind: "damage",
-					amount: 4,
-					times: 3
-				}]
-			},
-			{
-				name: "Howl",
-				intent: ["buff"],
-				effects: [{
-					kind: "status",
-					status: "strength",
-					amount: 2,
-					to: "self"
-				}]
-			}
-		]
-	},
-	brute: {
-		id: "brute",
-		name: "Bandit Brute",
-		hp: [64, 68],
-		pattern: "cycle",
-		moves: [
-			{
-				name: "Jab",
-				intent: ["attack"],
-				effects: [{
-					kind: "damage",
-					amount: 10
-				}]
-			},
-			{
-				name: "Brace",
-				intent: ["defend", "debuff"],
-				effects: [{
-					kind: "block",
-					amount: 14
-				}, {
-					kind: "status",
-					status: "vulnerable",
-					amount: 2,
-					to: "target"
-				}]
-			},
-			{
-				name: "Crush",
-				intent: ["attack"],
-				effects: [{
-					kind: "damage",
-					amount: 20
-				}]
-			}
-		]
-	}
-};
-/** Placeholder run structure until the hex map exists: escalating fights. */
-var GAUNTLET = [
-	["goblin"],
-	["wolf"],
-	["goblin", "goblin"],
-	["slime", "goblin"],
-	["brute"]
-];
 // src/game/cards.ts
 var dmg = (amount, times) => ({
 	kind: "damage",
@@ -2342,6 +2499,16 @@ var FOE_ART = {
 		h: 196,
 		lift: 4,
 		feet: 82
+	},
+	runt: {
+		h: 96,
+		lift: 8,
+		feet: 38
+	},
+	warchief: {
+		h: 210,
+		lift: 6,
+		feet: 90
 	}
 };
 var CombatScene = class extends Phaser.Scene {
@@ -2463,6 +2630,7 @@ var CombatScene = class extends Phaser.Scene {
 	/** Give each enemy a fixed floor spot for the whole fight (big ones span two spots). */
 	placeFoes() {
 		this.foeX.clear();
+		if (this.combat.enemies.some((e) => e.def.boss)) return this.placeNewFoes();
 		let slot = 0;
 		for (const e of this.combat.enemies) if (BIG.has(e.def.id) && slot + 1 < SLOTS.length) {
 			this.foeX.set(e.uid, (SLOTS[slot] + SLOTS[slot + 1]) / 2);
@@ -2471,6 +2639,30 @@ var CombatScene = class extends Phaser.Scene {
 			this.foeX.set(e.uid, SLOTS[Math.min(slot, SLOTS.length - 1)]);
 			slot += 1;
 		}
+	}
+	/** Boss fights: the boss holds the middle spot; anyone else (reinforcements too) takes a free side spot. */
+	placeNewFoes() {
+		const taken = /* @__PURE__ */ new Set();
+		for (const e of this.combat.enemies) if (e.hp > 0 && this.foeX.has(e.uid)) taken.add(this.foeX.get(e.uid));
+		for (const e of this.combat.enemies) {
+			if (e.hp <= 0 || this.foeX.has(e.uid)) continue;
+			const x = (e.def.boss ? [
+				SLOTS[1],
+				SLOTS[0],
+				SLOTS[2]
+			] : [
+				SLOTS[0],
+				SLOTS[2],
+				SLOTS[1]
+			]).find((p) => !taken.has(p)) ?? SLOTS[0];
+			this.foeX.set(e.uid, x);
+			taken.add(x);
+		}
+	}
+	/** Texture for an enemy: its own art if loaded, else what it borrows. */
+	foeKey(e) {
+		const key = e.def.art ?? e.def.id;
+		return this.textures.exists(key) ? key : "goblin";
 	}
 	allyIndex(side) {
 		return this.combat.companions.findIndex((c) => c.side === side);
@@ -2509,6 +2701,7 @@ var CombatScene = class extends Phaser.Scene {
 		this.sprites.clear();
 		const c = this.combat;
 		const L = this.layer;
+		if (c.enemies.some((e) => e.def.boss)) this.placeNewFoes();
 		c.enemies.forEach((e) => this.drawEnemy(e));
 		this.drawAimArcs();
 		[...c.companions].map((a, i) => ({
@@ -2634,7 +2827,7 @@ var CombatScene = class extends Phaser.Scene {
 		sh.fillStyle(INK, .85).fillEllipse(x, 319, art.feet * .9, art.feet * .15);
 		if (targeting) sh.lineStyle(3, RED, .95).strokeEllipse(x, FLOOR_Y, Math.min(150, art.feet * 1.5 + 24), art.feet * .36 + 12);
 		L.add(sh);
-		const img = this.add.image(x, FLOOR_Y + art.lift, e.def.id).setOrigin(.5, 1);
+		const img = this.add.image(x, FLOOR_Y + art.lift, this.foeKey(e)).setOrigin(.5, 1);
 		img.setScale(art.h / (img.height - HALO_PAD));
 		L.add(img);
 		this.sprites.set(e.side, img);
@@ -2658,6 +2851,7 @@ var CombatScene = class extends Phaser.Scene {
 			icon = "up";
 			label = `${move.name} (buff)`;
 		} else if (move.intent.includes("debuff")) label = `${move.name} (debuff)`;
+		if (move.desc && !dmg) label = move.desc;
 		const py = head - 10;
 		L.add(txt(this, x, py, hpLine(e, false), 12, INK_CSS, HALO).setOrigin(.5, 1));
 		this.bar(x, py - 22, 72, e.hp, e.maxHp, "bar_ink");
@@ -3347,7 +3541,7 @@ var HEX_INFO = {
 	},
 	boss: {
 		name: "The Fortress",
-		text: "The master of this land waits here."
+		text: "Grukk the Warchief waits here with his war drum and his horde."
 	}
 };
 /** Fights by how far east they are: early lairs face one foe, later ones two. */
@@ -3362,7 +3556,12 @@ var LAIR_LATE = [
 	["wolf", "goblin"]
 ];
 var ELITES = [["brute"], ["wolf", "wolf"]];
-var BOSS_FOES = ["brute"];
+/** Act 1 boss: Grukk between two goblin runts, calling in more. */
+var BOSS_FOES = [
+	"runt",
+	"warchief",
+	"runt"
+];
 var HexMap = class {
 	hexes = [];
 	pos;
