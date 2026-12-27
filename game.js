@@ -321,7 +321,8 @@ var ART$2 = [
 	"slime",
 	"wolf",
 	"brute",
-	"warchief"
+	"warchief",
+	"spider"
 ];
 /** Loads the ink art and UI pieces, then opens the title screen. */
 var BootScene = class extends Phaser.Scene {
@@ -2725,9 +2726,9 @@ var FOE_ART = {
 		feet: 46
 	},
 	spider: {
-		h: 118,
-		lift: 6,
-		feet: 70
+		h: 132,
+		lift: 10,
+		feet: 84
 	},
 	archer: {
 		h: 152,
