@@ -317,7 +317,8 @@ var ART$2 = [
 	"goblin",
 	"slime",
 	"wolf",
-	"brute"
+	"brute",
+	"warchief"
 ];
 /** Loads the ink art and UI pieces, then opens the title screen. */
 var BootScene = class extends Phaser.Scene {
