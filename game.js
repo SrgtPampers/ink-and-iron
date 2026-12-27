@@ -35,7 +35,8 @@ var TRACKS = [
 	"explore",
 	"camp",
 	"battle",
-	"boss"
+	"boss",
+	"grukk"
 ];
 var STINGS = [
 	"victory",
@@ -2535,7 +2536,8 @@ var CombatScene = class extends Phaser.Scene {
 		this.busy = false;
 		this.placeFoes();
 		hiDpi(this);
-		music.play(this.run.isFinalFight ? "boss" : "battle", 1);
+		const kind = this.run.mode === "map" ? this.run.pendingFight?.kind : this.run.isFinalFight ? "elite" : "lair";
+		music.play(kind === "boss" ? "grukk" : kind === "elite" ? "boss" : "battle", 1);
 		this.add.image(480, 270, "arena").setDisplaySize(960, 540);
 		this.layer = this.add.container(0, 0);
 		this.input.on("pointerup", (_p, over) => {
