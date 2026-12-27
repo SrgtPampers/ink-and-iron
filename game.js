@@ -570,6 +570,168 @@ var ENEMIES = {
 			}
 		]
 	},
+	shaman: {
+		id: "shaman",
+		name: "Goblin Shaman",
+		hp: [22, 26],
+		pattern: "cycle",
+		moves: [
+			{
+				name: "Mend",
+				desc: "Mend: heals every goblin 6",
+				intent: ["buff"],
+				effects: [{
+					kind: "aid",
+					heal: 6
+				}]
+			},
+			{
+				name: "Hex",
+				intent: ["debuff"],
+				effects: [{
+					kind: "status",
+					status: "vulnerable",
+					amount: 2,
+					to: "target"
+				}]
+			},
+			{
+				name: "Bone Ward",
+				desc: "Bone Ward: every goblin Blocks 6",
+				intent: ["defend"],
+				effects: [{
+					kind: "aid",
+					block: 6
+				}]
+			},
+			{
+				name: "Spirit Bolt",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 7
+				}]
+			}
+		]
+	},
+	spider: {
+		id: "spider",
+		name: "Giant Spider",
+		hp: [30, 34],
+		pattern: "cycle",
+		moves: [
+			{
+				name: "Spin Web",
+				intent: ["debuff"],
+				effects: [{
+					kind: "status",
+					status: "weak",
+					amount: 2,
+					to: "target"
+				}, {
+					kind: "block",
+					amount: 5
+				}]
+			},
+			{
+				name: "Venom Bite",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 11
+				}]
+			},
+			{
+				name: "Skitter",
+				intent: ["attack", "defend"],
+				effects: [{
+					kind: "damage",
+					amount: 5
+				}, {
+					kind: "block",
+					amount: 6
+				}]
+			}
+		]
+	},
+	archer: {
+		id: "archer",
+		name: "Bandit Archer",
+		hp: [24, 28],
+		pattern: "cycle",
+		moves: [
+			{
+				name: "Aimed Shot",
+				aim: "companion",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 9
+				}]
+			},
+			{
+				name: "Fall Back",
+				intent: ["defend"],
+				effects: [{
+					kind: "block",
+					amount: 8
+				}]
+			},
+			{
+				name: "Volley",
+				aim: "companion",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 4,
+					times: 2
+				}]
+			}
+		]
+	},
+	drowned: {
+		id: "drowned",
+		name: "Drowned Dead",
+		hp: [26, 30],
+		pattern: "cycle",
+		rise: {
+			at: .5,
+			shout: "Rises from the bog!"
+		},
+		moves: [
+			{
+				name: "Clutch",
+				intent: ["attack", "debuff"],
+				effects: [{
+					kind: "damage",
+					amount: 5
+				}, {
+					kind: "status",
+					status: "weak",
+					amount: 1,
+					to: "target"
+				}]
+			},
+			{
+				name: "Drag Under",
+				intent: ["attack"],
+				effects: [{
+					kind: "damage",
+					amount: 10
+				}]
+			},
+			{
+				name: "Bog Moan",
+				intent: ["buff"],
+				effects: [{
+					kind: "status",
+					status: "strength",
+					amount: 2,
+					to: "self"
+				}]
+			}
+		]
+	},
 	runt: {
 		id: "runt",
 		name: "Goblin Runt",
@@ -1033,10 +1195,16 @@ var Combat = class {
 		for (const c of this.livingCompanions) c.nextMove = (c.lastMove + 1) % c.def.moves.length;
 		for (const e of this.livingEnemies) {
 			e.nextMove = this.chooseMove(e);
-			const comps = this.livingCompanions;
-			e.aim = comps.length && this.rng() < .3 ? comps[Math.floor(this.rng() * comps.length)].side : HERO;
+			e.aim = this.pickAim(e);
 		}
 		this.drawCards(5);
+	}
+	/** Who an enemy's next move is aimed at: archers pick off the weakest companion, others mostly go for you. */
+	pickAim(e) {
+		const comps = this.livingCompanions;
+		if (!comps.length) return HERO;
+		if (e.def.moves[e.nextMove]?.aim === "companion") return [...comps].sort((a, b) => a.hp - b.hp)[0].side;
+		return this.rng() < .3 ? comps[Math.floor(this.rng() * comps.length)].side : HERO;
 	}
 	chooseMove(e) {
 		const n = e.def.moves.length;
@@ -1152,7 +1320,7 @@ var Combat = class {
 				if (!def) break;
 				const e = this.makeEnemy(def, this.enemies.length);
 				e.nextMove = this.chooseMove(e);
-				e.aim = HERO;
+				e.aim = this.pickAim(e);
 				this.enemies.push(e);
 				this.events.push({
 					type: "act",
@@ -1161,6 +1329,29 @@ var Combat = class {
 				});
 				break;
 			}
+			case "aid":
+				for (const e of this.livingEnemies) {
+					if (eff.heal) {
+						const amount = Math.min(eff.heal, e.maxHp - e.hp);
+						if (amount > 0) {
+							e.hp += amount;
+							this.events.push({
+								type: "heal",
+								target: e.side,
+								amount
+							});
+						}
+					}
+					if (eff.block) {
+						e.block += eff.block;
+						this.events.push({
+							type: "block",
+							target: e.side,
+							amount: eff.block
+						});
+					}
+				}
+				break;
 			case "rally":
 				for (const e of this.livingEnemies) {
 					if (e === source) continue;
@@ -1280,6 +1471,24 @@ var Combat = class {
 			blocked
 		});
 		if (this.isEnemy(v)) this.checkPhase(v);
+		if (v.hp === 0 && this.isEnemy(v) && v.def.rise && !v.risen) {
+			const e = v;
+			e.risen = true;
+			e.hp = Math.max(1, Math.round(e.maxHp * e.def.rise.at));
+			e.block = 0;
+			e.statuses = {};
+			this.events.push({
+				type: "act",
+				target: e.side,
+				name: e.def.rise.shout
+			});
+			this.events.push({
+				type: "heal",
+				target: e.side,
+				amount: e.hp
+			});
+			return;
+		}
 		if (v.hp === 0) {
 			if (this.oath && this.isEnemy(v)) this.oath.kills++;
 			this.events.push({
@@ -2507,6 +2716,26 @@ var FOE_ART = {
 		lift: 8,
 		feet: 38
 	},
+	shaman: {
+		h: 124,
+		lift: 8,
+		feet: 46
+	},
+	spider: {
+		h: 118,
+		lift: 6,
+		feet: 70
+	},
+	archer: {
+		h: 152,
+		lift: 6,
+		feet: 50
+	},
+	drowned: {
+		h: 150,
+		lift: 6,
+		feet: 52
+	},
 	warchief: {
 		h: 210,
 		lift: 6,
@@ -2538,7 +2767,8 @@ var CombatScene = class extends Phaser.Scene {
 		hiDpi(this);
 		const kind = this.run.mode === "map" ? this.run.pendingFight?.kind : this.run.isFinalFight ? "elite" : "lair";
 		music.play(kind === "boss" ? "grukk" : kind === "elite" ? "boss" : "battle", 1);
-		this.add.image(480, 270, "arena").setDisplaySize(960, 540);
+		const bg = this.run.mode === "map" ? `bg_${this.run.map.here.region}` : "arena";
+		this.add.image(480, 270, this.textures.exists(bg) ? bg : "arena").setDisplaySize(960, 540);
 		this.layer = this.add.container(0, 0);
 		this.input.on("pointerup", (_p, over) => {
 			if (over.length === 0 && this.selected !== null) {
@@ -3505,6 +3735,29 @@ var HudScene = class extends Phaser.Scene {
 		}
 	}
 };
+var REGIONS = [
+	"caves",
+	"forest",
+	"mire"
+];
+var REGION_INFO = {
+	caves: {
+		name: "Goblin Caves",
+		text: "Goblin tunnels and ruined halls."
+	},
+	forest: {
+		name: "Darkwood",
+		text: "Old trees, wolves, webs and bandits."
+	},
+	mire: {
+		name: "The Mire",
+		text: "Black water, slime and the drowned dead."
+	},
+	camp: {
+		name: "Grukk's War Camp",
+		text: "The warchief and his horde."
+	}
+};
 var HEX_INFO = {
 	start: {
 		name: "Village",
@@ -3548,18 +3801,48 @@ var HEX_INFO = {
 	}
 };
 /** Fights by how far east they are: early lairs face one foe, later ones two. */
-var LAIR_EARLY = [
-	["goblin"],
-	["wolf"],
-	["slime"]
-];
-var LAIR_LATE = [
-	["goblin", "goblin"],
-	["slime", "goblin"],
-	["wolf", "goblin"]
-];
-var ELITES = [["brute"], ["wolf", "wolf"]];
-/** Act 1 boss: Grukk between two goblin runts, calling in more. */
+/** Who you meet in each region: early (first columns) lairs are single foes, later ones are groups. */
+var FOES = {
+	caves: {
+		early: [["goblin"], ["shaman"]],
+		late: [
+			["goblin", "goblin"],
+			["goblin", "shaman"],
+			[
+				"runt",
+				"goblin",
+				"runt"
+			]
+		],
+		elite: [["brute"], [
+			"goblin",
+			"shaman",
+			"goblin"
+		]]
+	},
+	forest: {
+		early: [
+			["wolf"],
+			["spider"],
+			["archer"]
+		],
+		late: [
+			["spider", "archer"],
+			["spider", "spider"],
+			["archer", "archer"]
+		],
+		elite: [["wolf", "wolf"], ["wolf", "spider"]]
+	},
+	mire: {
+		early: [["slime"], ["drowned"]],
+		late: [["drowned", "drowned"], ["slime", "goblin"]],
+		elite: [["slime", "drowned"], [
+			"drowned",
+			"runt",
+			"drowned"
+		]]
+	}
+};
 var BOSS_FOES = [
 	"runt",
 	"warchief",
@@ -3576,6 +3859,7 @@ var HexMap = class {
 				col: c,
 				row: r,
 				kind: "wilds",
+				region: "caves",
 				revealed: false,
 				done: false
 			});
@@ -3584,8 +3868,14 @@ var HexMap = class {
 		const bossRow = 1 + Math.floor(rng() * 2);
 		this.at(0, startRow).kind = "start";
 		this.at(0, startRow).done = true;
+		const seeds = [...REGIONS].sort(() => rng() - .5).map((region, i) => ({
+			region,
+			hex: this.at(1 + i * 2 + Math.floor(rng() * 2), Math.floor(rng() * 4))
+		}));
+		for (const h of this.all()) h.region = [...seeds].sort((a, b) => this.distance(h, a.hex) - this.distance(h, b.hex))[0].region;
 		const boss = this.at(7, bossRow);
 		boss.kind = "boss";
+		boss.region = "camp";
 		boss.foes = BOSS_FOES;
 		const road = [];
 		let cur = this.at(0, startRow);
@@ -3641,9 +3931,11 @@ var HexMap = class {
 			5
 		], 2);
 		for (const h of this.all()) {
-			if (h.kind === "lair") h.foes = pick(h.col <= 3 ? LAIR_EARLY : LAIR_LATE);
-			if (h.kind === "elite") h.foes = pick(ELITES);
-			if (h.kind === "ruins") h.foes = pick(LAIR_LATE);
+			if (h.region === "camp") continue;
+			const f = FOES[h.region];
+			if (h.kind === "lair") h.foes = pick(h.col <= 3 ? f.early : f.late);
+			if (h.kind === "elite") h.foes = pick(f.elite);
+			if (h.kind === "ruins") h.foes = pick(f.late);
 		}
 		this.pos = {
 			col: 0,
@@ -4756,6 +5048,13 @@ function deckOverlay(scene, run, title, onPick, onClose) {
 	return c;
 }
 // src/scenes/MapScene.ts
+/** A light wash over revealed hexes so you can see the regions. */
+var REGION_TINT = {
+	caves: 0xddd3ea,
+	forest: 0xc8e0a4,
+	mire: 0xa6c9dc,
+	camp: 0xf0c49e
+};
 var S = 60;
 var HH = Math.sqrt(3) * S;
 var X0 = 105 + S;
@@ -4828,7 +5127,9 @@ var MapScene = class extends Phaser.Scene {
 		for (const h of map.all()) {
 			const { x, y } = hexCenter(h.col, h.row);
 			const spent = h.done && h.kind !== "town" && h.kind !== "start";
-			L.add(piece(this, !h.revealed ? "hex_fog" : spent ? "hex_done" : "hex_open", x, y));
+			const tile = piece(this, !h.revealed ? "hex_fog" : spent ? "hex_done" : "hex_open", x, y);
+			if (h.revealed) tile.setTint(REGION_TINT[h.region]);
+			L.add(tile);
 			if (h.revealed) L.add(piece(this, `mapic_${h.kind}`, x, y - 2, .82).setAlpha(spent ? .35 : 1));
 			if (h === map.here) L.add(piece(this, "hex_here", x, y));
 			if (near.has(h) && !this.busy) {
@@ -4874,9 +5175,13 @@ var MapScene = class extends Phaser.Scene {
 		const info = HEX_INFO[h.kind];
 		if (!h.revealed) return this.note(h, [{ text: "Unexplored. Travel next to it to see what lies there." }], "Fog");
 		const rows = [{ text: h.done && h.kind !== "town" ? "Already explored." : info.text }];
+		rows.push({
+			term: REGION_INFO[h.region].name,
+			text: REGION_INFO[h.region].text
+		});
 		if (h.foes && !h.done && h.kind !== "ruins") rows.push({
 			term: "Foes",
-			text: h.foes.map((id) => ENEMIES[id].name).join(" and ")
+			text: h.foes.map((id) => ENEMIES[id].name).join(", ")
 		});
 		if (!map.canMove(h)) return this.note(h, rows, info.name);
 		rows.push({
